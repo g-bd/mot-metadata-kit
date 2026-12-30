@@ -1,6 +1,6 @@
 ---
 name: mot-metadata
-description: Create, validate and report on the metadata file required by the Israel Ministry of Transport "נוהל הכנה, תיעוד והפצה של קבצי מידע תחבורתי" (v1.3, 15/05/2024) for ANY dataset folder (CSV incl. UTF-16/Windows-1255/gzip, Excel xlsx+xls, Parquet, shapefile, GeoJSON, GeoPackage, ZIP incl. nested zips and GTFS). Scans the folder, asks the user only what cannot be derived from the files (publisher, contact, title, description, coverage, dataset kind), writes <dataset>-metadata.json + .xlsx + .pdf in the MoT layout, and produces a Hebrew RTL validation report (metadata-report.html) listing every gap against the נוהל. Use when the user says "metadata", "מטא-דאטה", "מטאדאטה", "נוהל הפצת מידע", "data distribution guidelines", "prepare a dataset for the ministry / שולחן עגול / data.gov.il", "check my metadata file", "validate metadata.xlsx", or wants to package transport data for distribution. For on-board surveys use mot-onboard, for monthly traffic-sensor packages use mot-sensors (both build on this skill).
+description: Create, validate and report on the metadata file required by the Israel Ministry of Transport "נוהל הכנה, תיעוד והפצה של קבצי מידע תחבורתי" (v1.3, 15/05/2024) for ANY dataset folder (CSV incl. UTF-16/Windows-1255/gzip, Excel xlsx+xls, Parquet, shapefile, GeoJSON, GeoPackage, Esri File Geodatabase .gdb, ZIP incl. nested zips and GTFS). Scans the folder, asks the user only what cannot be derived from the files (publisher, contact, title, description, coverage, dataset kind), writes <dataset>-metadata.json + .xlsx + .pdf in the MoT layout, and produces a Hebrew RTL validation report (metadata-report.html) listing every gap against the נוהל. Use when the user says "metadata", "מטא-דאטה", "מטאדאטה", "נוהל הפצת מידע", "data distribution guidelines", "prepare a dataset for the ministry / שולחן עגול / data.gov.il", "check my metadata file", "validate metadata.xlsx", or wants to package transport data for distribution. For on-board surveys use mot-onboard, for monthly traffic-sensor packages use mot-sensors (both build on this skill).
 ---
 
 # mot-metadata — MoT dataset metadata (create · validate · report)
@@ -16,13 +16,13 @@ Full dictionary: `references/guidelines-v1.3.md`. Machine-readable: `references/
 ## What you can run
 
 `scripts/mot_metadata.py` (Python 3.10+). Dependencies install themselves: the script pip-installs `openpyxl` on
-first run if missing; `setup` also installs the optional `pyshp` / `pyproj` and reports whether a Chromium browser
+first run if missing; `setup` also installs the optional `pyshp` / `pyproj` / `pyogrio` (File Geodatabase) and reports whether a Chromium browser
 (for PDF) was found. Run `setup` once on a new machine before anything else.
 
 | Command | What it does |
 |---|---|
 | `setup` | Verify Python ≥ 3.10, install missing packages (pip, falls back to `--user`), check for Chrome/Edge. |
-| `scan <folder>` | Inventory: files, real sizes (unit + exact bytes), dates, CSV/XLSX headers + inferred types + low-cardinality values, Parquet schema + row count (pyarrow), shapefile fields/CRS/bbox/geometry, ZIP members (GTFS detected), documents. Writes `scan.json`. |
+| `scan <folder>` | Inventory: files, real sizes (unit + exact bytes), dates, CSV/XLSX headers + inferred types + low-cardinality values, Parquet schema + row count (pyarrow), shapefile fields/CRS/bbox/geometry, every layer and table of a `.gdb` (pyogrio), ZIP members (GTFS detected), documents. Writes `scan.json`. |
 | `init <folder> [--profile onboard\|sensors]` | Writes `metadata-config.json` — the intake template with every file/field pre-listed and a `_questions` list. |
 | `build <folder> [--profile P] [--from old-metadata.xlsx] [--name NAME] [--formats json,xlsx,pdf,csv] [--force]` | Scan + config (+ profile) → `<name>-metadata.json/.xlsx/.pdf` + `metadata-report.html` + `findings.json`. Unanswered required items are written as `TODO` and listed. `--from` seeds the config from an existing (flawed) metadata file so a corrected one is regenerated against the real files. |
 | `validate <folder\|metadata-file> [--metadata F] [--profile P] [--kind survey\|monitoring\|...] [--deep values,temporal,joins,zones,report\|all] [--out-dir D]` | Checks an existing metadata .xlsx/.json against the dictionary, the profile and the folder. Exit code 1 when errors exist. Writes the report + findings; `--out-dir` is created if it does not exist. |
@@ -40,6 +40,13 @@ config template with `{placeholders}`, fill it from the run (period, versions, l
 shipped package layout. A layer whose `.prj` is missing or empty gets its SRS inferred from the coordinates
 (`crs_inferred` info); a layer the scanner could not read at all is reported as `layer_unread` first (usually `pyshp`
 missing in the host environment).
+
+**File Geodatabase**: a `.gdb` (a folder, or zipped as `x.gdb.zip`) is one dataset, read directly - never ask the user
+to export it. Each layer / table is a `Files` entry named `x.gdb/LayerName`; a geodatabase with one layer is documented
+as the layer itself. `OBJECTID` and `Shape` need no description. Field aliases become `Description` and coded-value
+domains become `Values`, each flagged in the report for confirmation. A domain can list people (surveyors): show such a
+list to the user before publishing, and write `"Values": []` for that field in `metadata-config.json` to leave it out.
+If a layer is `layer_unread` because `pyogrio` is missing, run `setup`.
 
 **Doc harvest**: `scan`/`build` also read every README / .md / .txt / .html / .docx / .pdf in the folder. Lines shaped
 `field | description` (schema tables) become the field's Description automatically and are flagged in the report

@@ -36,6 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from motmeta.spec import Spec, lookup_key  # noqa: E402
 from motmeta.io import read_metadata, write_xlsx, write_json, to_text, as_lines  # noqa: E402
+from motmeta.gdb import is_gdb_dir  # noqa: E402
 from motmeta.scan import detect_encoding, check_name, SHP_SIDECARS  # noqa: E402
 
 INVIS = re.compile(r"[​-‏‪-‮﻿]")
@@ -314,7 +315,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     folder = Path(a.folder).resolve()
     only = {x.strip() for x in a.only.split(",")}
-    files = [p for p in folder.rglob("*") if p.is_file() and not any(part.startswith(("_mot_backup", ".")) for part in p.relative_to(folder).parts)
+    # the internal files of a geodatabase are not ours to touch: renaming one breaks the .gdb
+    files = [p for p in folder.rglob("*") if p.is_file() and not any(is_gdb_dir(q) for q in p.parents) and not any(part.startswith(("_mot_backup", ".")) for part in p.relative_to(folder).parts)
              and p.name not in ("metadata-config.json", "metadata-report.html", "findings.json", "scan.json", "fix-plan.json", "fix-log.json")]
     colmap = json.load(open(a.column_map, encoding="utf-8")) if a.column_map else {}
     actions = []

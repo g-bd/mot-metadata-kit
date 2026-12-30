@@ -135,8 +135,8 @@
     <section id="req">
       <h2><span class="num">02 / requirements</span>דרישות</h2>
       <ul>
-        <li>Python 3.10 ומעלה. אין מה להתקין ידנית: בהרצה הראשונה (או עם <code>setup</code>) הסקריפט מתקין לבד את מה שחסר — <code>openpyxl</code> (חובה), <code>pyshp</code>/<code>pyproj</code> (שכבות GIS), <code>xlrd</code> (קבצי ‎.xls ישנים), <code>pyarrow</code> (קבצי Parquet).</li>
-        <li>נסרקים: CSV (כולל UTF-16 / Windows-1255 / gzip), Excel (xlsx + xls), Parquet, Shapefile, GeoJSON, GeoPackage, ZIP — כולל zip בתוך zip — ו-GTFS. גודל כל קובץ נרשם ביחידה המתאימה (KB / MB / GB) ולצידה מספר הבייטים המדויק.</li>
+        <li>Python 3.10 ומעלה. אין מה להתקין ידנית: בהרצה הראשונה (או עם <code>setup</code>) הסקריפט מתקין לבד את מה שחסר — <code>openpyxl</code> (חובה), <code>pyshp</code>/<code>pyproj</code> (שכבות GIS), <code>xlrd</code> (קבצי ‎.xls ישנים), <code>pyarrow</code> (קבצי Parquet), <code>pyogrio</code> (שכבות GDB).</li>
+        <li>נסרקים: CSV (כולל UTF-16 / Windows-1255 / gzip), Excel (xlsx + xls), Parquet, Shapefile, GeoJSON, GeoPackage, File Geodatabase (<code dir="ltr">.gdb</code>, גם בתוך ZIP), ZIP — כולל zip בתוך zip — ו-GTFS. גודל כל קובץ נרשם ביחידה המתאימה (KB / MB / GB) ולצידה מספר הבייטים המדויק.</li>
         <li>ל-PDF נדרש דפדפן כרומיום מותקן (Chrome / Edge). בלעדיו נשמר HTML במקום PDF.</li>
         <li>ללא סביבת הרצה (צ'אט בלבד) ה-skill עובד ידנית לפי המסמכים שב-<code>references/</code> — איטי יותר, אותם כללים.</li>
       </ul>
@@ -266,6 +266,7 @@
       <h2><span class="num">09 / changelog</span>מה חדש</h2>
       <div class="tbl"><table>
         <tr><th>גרסה</th><th>תאריך</th><th>מה השתנה</th></tr>
+        <tr><td>0.7.7</td><td>30/12/2026</td><td><b>קריאה ישירה של GDB</b> (Esri File Geodatabase), כתיקייה או בתוך ZIP — אין צורך לייצא קודם ל-GeoPackage או ל-Shapefile. כל שכבה וכל טבלה מתועדת בנפרד (<code dir="ltr">x.gdb/LayerName</code>): שדות, סוגים, מספר רשומות, סוג גאומטריה, מערכת קואורדינטות ותיחום. כינויי השדות (alias) ורשימות הערכים (domains) שב-GDB ממלאים את התיאורים ואת ה-Values, ומסומנים בדוח לאימות. ההתקנה: <code>setup</code> (מוסיף <code>pyogrio</code>).</td></tr>
         <tr><td>0.7.6</td><td>21/10/2026</td><td>יומן השינויים הזה (וגם <code>CHANGELOG.md</code>); בכותרת המדריך מופיעים מספר הגרסה המלא ותאריך השחרור.</td></tr>
         <tr><td>0.7.5</td><td>20/10/2026</td><td><b>בדיקת הדוח מול הקבצים</b> (<code>--deep report</code>, כלולה ב-<code>--deep all</code>): מספר הרשומות וסכומי המשקלות מחופשים בדוח הסקר, וכל שורת טבלה בדוח שמתחילה בתווית של קוד מתועד מושווית לקבצים (ספירה ואחוז, ללא שקלול ובכל עמודת משקל). אי-התאמה היא אזהרה, לא שגיאה. בנוסף: מסמך (PDF, DOCX) שרשום ב-Files list אינו צריך בלוק תיאור, ואינו מדווח כחסר כשהוא בתיקייה.</td></tr>
         <tr><td>0.7.4</td><td>07/09/2026</td><td>שמירה על העברית: טקסט שהפך לסימני שאלה או לג'יבריש בנתונים, במטא-דאטה ובפלטי הערכה; ערכים מוסכמים של הפורמט (<code>Null</code>, <code>not_recorded</code>) אינם נחשבים טעות סוג; אין נתיבים מלאים במטא-דאטה.</td></tr>

@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from .scan import (DOC_EXT, FIELD_DIRT_HE, MAX_TYPE_EXAMPLES, check_name, field_dirt, field_key, has_hebrew,
                    is_question_mark_run, looks_like_cp1252_mojibake, name_style, norm_field,
-                   read_column_counts, read_column_values, scan_folder)
+                   read_column_counts, read_column_values, scan_folder, sole_layer)
 from .spec import Spec
 from .io import as_lines, split_keywords, to_text
 
@@ -306,7 +306,7 @@ def _scan_index(scan: Optional[dict]) -> dict[str, dict]:
         if e["role"] != "data":
             continue
         idx[_norm_file(e["name"])] = e
-        if e.get("format") == "ZIP":
+        if e.get("format") in ("ZIP", "GDB"):
             for member, ie in (e.get("inner") or {}).items():
                 idx[_norm_file(f"{e['name']}/{member}")] = ie
                 idx[_norm_file(member)] = ie
@@ -358,7 +358,7 @@ def check_files(meta: dict, spec: Spec, scan: Optional[dict], fx: Findings) -> N
             base = Path(fn).name
             if fn not in nl and base not in {Path(x).name for x in nl}:
                 e = idx[fn]
-                if e.get("format") == "ZIP" and any(_norm_file(f"{fn}/{m}") in nl or _norm_file(m) in nl for m in (e.get("inner") or {})):
+                if e.get("format") in ("ZIP", "GDB") and any(_norm_file(f"{fn}/{m}") in nl or _norm_file(m) in nl for m in (e.get("inner") or {})):
                     continue
                 fx.add("warning", "folder", fn, "file_not_in_metadata", f"הקובץ '{fn}' נמצא בתיקייה אך אינו מופיע במטא-דאטה", "אם הקובץ אינו חלק מסט הנתונים – הסר אותו מתיקיית ההפצה")
         # related documents exist?
@@ -431,11 +431,15 @@ def check_files(meta: dict, spec: Spec, scan: Optional[dict], fx: Findings) -> N
             fx.add("warning", "files", where, "format_ext_mismatch", f"File format '{fmt}' אינו תואם לסיומת '{ext}'")
         e = idx.get(_norm_file(name)) or idx.get(_norm_file(Path(name).name))
         is_gis = (e and e.get("kind") == "gis") or ext in (".shp", ".geojson", ".gpkg") or fmt in ("SHP", "SHAPEFILE", "GEOJSON", "SHP (ZIP)")
-        if e and e.get("format") == "ZIP" and e.get("inner"):
-            shp_inner = [v for k, v in e["inner"].items() if k.lower().endswith(".shp")]
-            if len(shp_inner) == 1 and len(e["inner"]) == 1:
-                e, is_gis = shp_inner[0], True
-        if e and e.get("error"):
+        layer = sole_layer(e)
+        if layer:
+            e, is_gis = layer, layer.get("kind") == "gis"
+        if e and e.get("error") and (e.get("format") == "GDB" or "geodatabases" in e):
+            missing = "pyogrio" in e["error"]
+            fx.add("error", "files", where, "layer_unread", f"מסד הנתונים הגאוגרפי (GDB) לא נקרא: {e['error']}",
+                   "כל ממצא אחר על קובץ זה נובע מכך",
+                   "התקן pyogrio (python mot_metadata.py setup) והרץ שוב" if missing else "ודא שתיקיית ה-.gdb הועתקה בשלמותה (כל הקבצים שבתוכה) ושהיא נפתחת ב-ArcGIS / QGIS, והרץ שוב")
+        elif e and e.get("error"):
             # KP-33: a layer the scanner could not read has no fields, no bbox and no SRS - every
             # later finding on it is a symptom. Name the cause first (pyshp missing, unreadable file).
             fx.add("error", "files", where, "layer_unread", f"השכבה לא נקראה: {e['error']}",
@@ -513,6 +517,8 @@ def check_fields(fl: dict, e: Optional[dict], spec: Spec, fx: Findings, where: s
     if not fields:
         if "GTFS" in fmt or (e and e.get("gtfs")):
             return
+        if e and e.get("format") == "GDB" and e.get("kind") == "archive":
+            return                      # the container: its layers are documented one by one
         if e and e.get("format") == "ZIP":
             if not e.get("inner"):
                 fx.add("info", "fields", where, "zip_no_fields", "ארכיון ללא תיאור שדות – ודא שהתוכן מתועד (או שהוא פורמט סטנדרטי כמו GTFS)")
@@ -554,7 +560,7 @@ def check_fields(fl: dict, e: Optional[dict], spec: Spec, fx: Findings, where: s
             fx.add("warning", "naming", w, "field_name", f"שם השדה '{n}' מפר את כללי השמות: {', '.join(probs)}", "נוהל 5.7 – אותיות לטיניות, ללא רווחים ותווים מיוחדים")
         if re.match(r"^(var|col|field|column)\d+$", n, re.I):
             fx.add("warning", "naming", w, "generic_name", f"שם שדה גנרי: '{n}'", "", "השתמש בשם משמעותי (weight במקום VAR1)")
-    if is_gis:
+    if is_gis and (e or {}).get("format") != "GDB":      # a geodatabase keeps long names whole
         long_names = [n for n in names if len(inv(n) if "inv" in dir() else n) > 10]
         for n in long_names:
             fx.add("info", "naming", f"{where}.{n}", "dbf_name_length", f"שם השדה '{n}' ארוך מ-10 תווים – בפורמט DBF (shapefile) הוא ייקצץ", "נוהל 5.7 – מגבלת תווים לפי סוג הקובץ")
@@ -585,7 +591,10 @@ def check_fields(fl: dict, e: Optional[dict], spec: Spec, fx: Findings, where: s
         for a in actual:
             if key(a) not in ml:
                 fx.add("error", "fields", f"{where}.{a}", "field_in_file_not_meta", f"השדה '{a}' קיים בקובץ אך אינו מתועד במטא-דאטה")
+        system = {key(x) for x in (e.get("system_fields") or [])}     # OBJECTID / Shape of a geodatabase
         for n in names:
+            if key(n) not in al and key(n) in system:
+                continue
             if key(n) not in al:
                 close = [a for a in actual if re.sub(r"\W", "", a.lower()) == re.sub(r"\W", "", inv(n).lower())]
                 trunc = [a for a in actual if key(a) == key(inv(n))[:10]] if is_gis else []
@@ -886,6 +895,8 @@ def check_zone_codes(meta: dict, spec: Spec, folder: Optional[Path], fx: Finding
     if e and e.get("format") == "ZIP" and e.get("inner"):
         shp = [v for k, v in e["inner"].items() if k.lower().endswith(".shp")]
         layer = shp[0] if shp else e
+    if e and e.get("format") in ("ZIP", "GDB") and layer is e:
+        layer = sole_layer(e) or e
     actual = [c["name"] for c in ((layer or {}).get("fields") or [])]
     have = {field_key(a): a for a in actual}
     matched = next((have[field_key(c)] for c in zones_ef["zones_key_candidates"] if field_key(c) in have), None)

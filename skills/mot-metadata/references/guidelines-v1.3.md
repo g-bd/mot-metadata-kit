@@ -199,3 +199,9 @@ Arrow schema — Integer / Real / Date / DateTime / Time / Text), its footer the
 is aligned with the metadata exactly as a CSV is — fields in file vs. in metadata, documented `Values`
 vs. the codes in the column, key joins — on disk and inside a zip. Read with `pyarrow` (installed by
 `setup`); without it the file is listed with its size and the cause named.
+
+**File Geodatabase (0.7.7).** The נוהל asks for one block per data file and, for a layer, its coordinate
+system, extent and geometry type (Table 3). A `.gdb` is a folder holding many layers, so the kit writes
+one block for the geodatabase and one per layer or table in it (`x.gdb/LayerName`), as it does for the
+members of a ZIP. Aliases and coded-value domains are the publisher's own documentation and are used as
+such, flagged for confirmation. Read with `pyogrio` (installed by `setup`).

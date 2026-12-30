@@ -58,6 +58,8 @@ def render_report(findings: list[dict], summary: dict, meta: Optional[dict] = No
                 extra = f"{e.get('geometry_type','')} · {((e.get('crs') or {}).get('mot_value') or '?')}"
             elif e.get("format") == "ZIP":
                 extra = "GTFS" if e.get("gtfs") else f"{e.get('n_members', 0)} קבצים בארכיון"
+            elif e.get("format") == "GDB":
+                extra = " · ".join(f"{k} ({v.get('n_rows', '?')})" for k, v in (e.get("inner") or {}).items())
             elif e.get("encoding"):
                 extra = e["encoding"]
             rows.append(f"<tr><td>{_ltr(e['name'])}</td><td>{_e(e['role'])}</td><td>{_ltr(e.get('format') or e['ext'])}</td><td>{_e(e.get('size') or e['size_mb'])}</td><td>{e.get('n_rows','')}</td><td>{nf or ''}</td><td>{_ltr(extra)}</td><td>{_e(e.get('error',''))}</td></tr>")

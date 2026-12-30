@@ -17,9 +17,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .gdb import column_counts as gdb_column_counts, gdb_files, is_gdb_dir, scan_gdb, scan_gdbs_in_zip
+
 SAMPLE_ROWS = 5000            # rows sampled for type / cardinality inference
 MAX_DISTINCT_FOR_CODED = 15   # <= this many distinct values -> candidate coded field
-DATA_EXT = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".json", ".geojson", ".shp", ".gpkg", ".zip", ".gz", ".parquet", ".dbf"}
+DATA_EXT = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".json", ".geojson", ".shp", ".gpkg", ".zip", ".gz", ".parquet", ".dbf", ".gdb"}
 DOC_EXT = {".pdf", ".docx", ".doc", ".md", ".html", ".htm", ".rtf"}
 SHP_SIDECARS = {".shx", ".dbf", ".prj", ".cpg", ".sbn", ".sbx", ".qpj", ".shp.xml", ".fix", ".qix", ".ain", ".aih", ".atx"}
 METADATA_NAME_RE = re.compile(r"metadata", re.I)
@@ -873,7 +875,7 @@ def scan_shapefile(shp_path: Path, zf: Optional[zipfile.ZipFile] = None, members
     return info
 
 
-def scan_zip(path: Path, deep: bool = True, _depth: int = 0) -> dict:
+def scan_zip(path: Path, deep: bool = True, _depth: int = 0, _name: str = "") -> dict:
     info: dict[str, Any] = {"kind": "archive", "format": "ZIP", "members": [], "inner": {}}
     try:
         with zipfile.ZipFile(path) as zf:
@@ -894,6 +896,14 @@ def scan_zip(path: Path, deep: bool = True, _depth: int = 0) -> dict:
                     stem = n[:-4].lower()
                     members = {ext: lower[stem + ext] for ext in (".shp", ".shx", ".dbf", ".prj", ".cpg") if stem + ext in lower}
                     info["inner"][n] = scan_shapefile(Path(n), zf, members)
+            # File Geodatabases inside ("x.gdb.zip"): every layer is a member, "x.gdb/Layer"
+            gdb_inner, gdb_found = scan_gdbs_in_zip(zf, names, _name or path.name)
+            if gdb_found:
+                info["inner"].update(gdb_inner)
+                info["geodatabases"] = gdb_found
+                bad = [f"{g['name']}: {g['error']}" for g in gdb_found if g.get("error")]
+                if bad:
+                    info["error"] = "; ".join(bad)
             # tabular inside (csv/txt) - limit to 20 members, 20 MB each
             count = 0
             for n in names:
@@ -940,7 +950,7 @@ def scan_zip(path: Path, deep: bool = True, _depth: int = 0) -> dict:
                         tf.write(zf.read(n))
                         tmpz = tf.name
                     try:
-                        sub = scan_zip(Path(tmpz), deep=deep, _depth=_depth + 1)
+                        sub = scan_zip(Path(tmpz), deep=deep, _depth=_depth + 1, _name=Path(n).name)
                     finally:
                         _os.unlink(tmpz)
                     for m, mi in (sub.get("inner") or {}).items():
@@ -986,6 +996,19 @@ def scan_json(path: Path) -> dict:
     return info
 
 
+def sole_layer(e: Optional[dict]) -> Optional[dict]:
+    """The one layer (or table) a container IS: a zip holding a single shapefile, or a
+    geodatabase - on disk or zipped - holding a single layer. Such a container is documented
+    as the layer itself; one that holds more is documented member by member."""
+    inner = (e or {}).get("inner") or {}
+    if len(inner) != 1:
+        return None
+    (name, layer), = inner.items()
+    if e.get("format") == "GDB" or (e.get("format") == "ZIP" and (name.lower().endswith(".shp") or layer.get("format") == "GDB")):
+        return layer
+    return None
+
+
 # --------------------------------------------------------------------------- main entry
 def scan_folder(folder: str | Path, recursive: bool = True, deep_zip: bool = True, exclude: Iterable[str] = (), docs: bool = True) -> dict:
     folder = Path(folder).resolve()
@@ -995,8 +1018,12 @@ def scan_folder(folder: str | Path, recursive: bool = True, deep_zip: bool = Tru
     entries: list[dict] = []
     paths = sorted(folder.rglob("*") if recursive else folder.iterdir(), key=lambda p: p.name.lower())
     seen_shp_stems: set[str] = set()
+    # a File Geodatabase is a FOLDER: one dataset, whose internal files are never listed
+    gdbs = {p for p in paths if is_gdb_dir(p)}
     for p in paths:
-        if p.is_dir() or p.name in exclude or p.name.startswith(("~$", ".")):
+        if gdbs and any(q in gdbs for q in p.parents):
+            continue
+        if (p.is_dir() and p not in gdbs) or p.name in exclude or p.name.startswith(("~$", ".")):
             continue
         rel = p.relative_to(folder).as_posix()
         parts = Path(rel).parts
@@ -1005,9 +1032,10 @@ def scan_folder(folder: str | Path, recursive: bool = True, deep_zip: bool = Tru
         ext = p.suffix.lower()
         if p.name.lower().endswith(".csv.gz"):
             ext = ".gz"
-        st = p.stat()
-        entry: dict[str, Any] = {"name": rel, "ext": ext, "size_mb": mb(st.st_size), "size_bytes": st.st_size,
-                                 "size": human_size(st.st_size), "modified": fmt_date(st.st_mtime)}
+        stats = [f.stat() for f in gdb_files(p)] if p in gdbs else [p.stat()]
+        size, mtime = sum(s.st_size for s in stats), max(s.st_mtime for s in stats)
+        entry: dict[str, Any] = {"name": rel, "ext": ext, "size_mb": mb(size), "size_bytes": size,
+                                 "size": human_size(size), "modified": fmt_date(mtime)}
         # shapefile sidecars are folded into the .shp entry
         if ext in SHP_SIDECARS or p.name.lower().endswith(".shp.xml"):
             stem = p.with_suffix("").as_posix() if not p.name.lower().endswith(".shp.xml") else p.name[:-8]
@@ -1041,13 +1069,16 @@ def scan_folder(folder: str | Path, recursive: bool = True, deep_zip: bool = Tru
                     entry.update(scan_xls(p))
                 elif ext == ".parquet":
                     entry.update(scan_parquet(p))
+                elif ext == ".gdb" and p in gdbs:
+                    entry.update(scan_gdb(p))
+                    entry["inner"] = {k: v for k, v in entry["inner"].items() if f"{rel}/{k}" not in exclude}
         except Exception as e:  # keep scanning
             entry["error"] = f"{type(e).__name__}: {e}"
         if entry.get("kind") == "other" and entry.get("format") == "TXT":
             entry["role"] = "document"
         entries.append(entry)
     data_files = [e for e in entries if e["role"] == "data"]
-    subdirs = [] if recursive else sorted(p.name for p in folder.iterdir() if p.is_dir() and not p.name.startswith("."))
+    subdirs = [] if recursive else sorted(p.name for p in folder.iterdir() if p.is_dir() and p not in gdbs and not p.name.startswith("."))
     result = {
         "subfolders_not_scanned": subdirs,
         "folder": str(folder),
@@ -1086,6 +1117,9 @@ def read_column_counts(folder: Path, rel: str, column: str, limit: int = 200000)
     """
     rel = rel.replace("\\", "/")
     try:
+        in_gdb, counts = gdb_column_counts(folder, rel, column, limit)
+        if in_gdb:
+            return counts
         if "/" in rel and not (folder / rel).exists():
             zip_part, _, member = rel.partition("/")
             zp = folder / zip_part

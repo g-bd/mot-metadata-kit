@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from .scan import scan_folder, size_text
+from .scan import scan_folder, size_text, sole_layer
 from .spec import Spec
 from .io import split_keywords, to_text
 
@@ -16,7 +16,7 @@ TODO = "TODO"
 CONFIG_NAME = "metadata-config.json"
 
 FORMAT_BY_EXT = {".csv": "CSV", ".txt": "TXT", ".tsv": "TSV", ".xlsx": "XLSX", ".xls": "XLS", ".json": "JSON",
-                 ".geojson": "GeoJSON", ".shp": "SHP", ".gpkg": "GPKG", ".zip": "ZIP", ".gz": "CSV (gzip)", ".parquet": "Parquet", ".dbf": "DBF"}
+                 ".geojson": "GeoJSON", ".shp": "SHP", ".gpkg": "GPKG", ".zip": "ZIP", ".gz": "CSV (gzip)", ".parquet": "Parquet", ".dbf": "DBF", ".gdb": "GDB"}
 
 
 def default_config(profile: Optional[str] = None, spec: Optional[Spec] = None) -> dict:
@@ -121,6 +121,8 @@ def _fmt_of(entry: dict) -> str:
         return "GTFS (ZIP)"
     if entry.get("format") == "ZIP" and entry.get("inner") and all(k.lower().endswith(".shp") for k in entry["inner"]):
         return "SHP (ZIP)"
+    if entry.get("format") == "ZIP" and entry.get("inner") and all(v.get("format") == "GDB" for v in entry["inner"].values()):
+        return "GDB (ZIP)"
     return entry.get("format") or FORMAT_BY_EXT.get(entry.get("ext", ""), entry.get("ext", "").lstrip(".").upper())
 
 
@@ -180,7 +182,11 @@ def _field_entry(col: dict, cfg_field: dict, exp: Optional[dict], hint: Optional
     auto_doc = None
     if not desc and hint and hint.get("auto"):
         desc, auto_doc = hint["auto"]["text"], hint["auto"]["doc"]
-    desc = desc or TODO
+    # a geodatabase carries its own dictionary: the alias its author gave the field, and the
+    # coded-value domain of the column. Both are the publisher's words, and both are reported
+    # as taken automatically so that somebody confirms them.
+    from_alias = not desc and bool(col.get("alias"))
+    desc = desc or col.get("alias") or TODO
     comments = cfg_field.get("Comments") or (exp or {}).get("Comments") or ""
     if not comments and col.get("format_hint") and ftype in ("Date", "Time", "DateTime"):
         comments = col["format_hint"]
@@ -189,9 +195,14 @@ def _field_entry(col: dict, cfg_field: dict, exp: Optional[dict], hint: Optional
     fld = {"Name": name, "Type": ftype, "Description": desc, "Comments": comments, "_unique": bool(col.get("unique_in_sample"))}
     if auto_doc:
         fld["_auto_doc"] = auto_doc
+    if from_alias:
+        fld["_from_alias"] = True
     values = cfg_field.get("Values") or (exp or {}).get("Values")
     if values:
         fld["Values"] = [{"value": str(v.get("value", "")), "label": v.get("label", ""), "comment": v.get("comment", "")} for v in values]
+    elif col.get("domain_values") and "Values" not in cfg_field:
+        fld["Values"] = [{"value": v["value"], "label": v["label"], "comment": ""} for v in col["domain_values"]]
+        fld["_from_domain"] = True
     elif col.get("candidate_values") and ftype not in ("Date", "Time", "DateTime", "Real") and "(key)" not in ftype             and not cfg_field and not exp             and (len(col["candidate_values"]) <= 8 or re.search(r"type|code|kind|status|flag|class|categ|mode|dir", name, re.I)):
         # KP-22: never build a Values table for a KEY column. A zone code or a stop code is an
         # open set of thousands; a list built from one file would make every value outside it
@@ -223,14 +234,13 @@ def build_metadata(folder: str | Path, spec: Spec, config: Optional[dict] = None
         if e["role"] != "data":
             continue
         logical.append((e["name"], e, None))
-        if e.get("format") == "ZIP" and not e.get("gtfs") and not spec.is_delivery_file(e["name"]):
+        if e.get("format") in ("ZIP", "GDB") and not e.get("gtfs") and not spec.is_delivery_file(e["name"]):
             # a DELIVERY zip (GTFS / licensing container) is carried through unchanged:
             # format Table 5 asks for its name and format, not for a field dictionary of
             # every member a third party wrote (KP-24).
             inner = e.get("inner") or {}
-            shp_inner = [k for k in inner if k.lower().endswith(".shp")]
-            if len(shp_inner) == 1 and len(inner) == 1:
-                continue  # the zip *is* the layer; documented on the zip entry itself
+            if sole_layer(e):
+                continue  # the zip / geodatabase *is* the layer; documented on its own entry
             for member, ie in inner.items():
                 logical.append((f"{e['name']}/{member}", ie, e))
     dataset_name = cfg.get("dataset_name") or re.sub(r"[^A-Za-z0-9_]+", "_", folder.name).strip("_") or "dataset"
@@ -303,7 +313,7 @@ def build_metadata(folder: str | Path, spec: Spec, config: Optional[dict] = None
         if not desc and e.get("format") == "ZIP" and spec.profile.get("package_pattern") and re.match(spec.profile["package_pattern"], Path(name).name):
             desc = spec.profile.get("package_desc") or "קובץ אצווה חודשי (ZIP) המכיל את שלוש טבלאות הפורמט"
         if parent is not None:
-            fl["File comments"] = f"בתוך הארכיון {parent['name']}"
+            fl["File comments"] = f"{'בתוך מסד הנתונים הגאוגרפי' if parent.get('format') == 'GDB' else 'בתוך הארכיון'} {parent['name']}"
         if not desc:
             desc = TODO
             todo.append(f"{name}: File description")
@@ -317,11 +327,8 @@ def build_metadata(folder: str | Path, spec: Spec, config: Optional[dict] = None
         if e.get("encoding"):
             fl["Data encoding"] = {"utf-8-sig": "UTF-8 (BOM)", "utf-8": "UTF-8", "cp1255": "Windows-1255"}.get(e["encoding"], e["encoding"])
         # GIS keys
-        gis = e if e.get("kind") == "gis" else None
-        if not gis and e.get("format") == "ZIP" and e.get("inner"):
-            shp_inner = [v for k, v in e["inner"].items() if k.lower().endswith(".shp")]
-            if len(shp_inner) == 1 and len(e["inner"]) == 1:
-                gis = shp_inner[0]
+        layer = sole_layer(e) or e
+        gis = layer if layer.get("kind") == "gis" else None
         if gis:
             crs = (gis.get("crs") or {}).get("mot_value")
             fl["Spatial reference system"] = fcfg.get("Spatial reference system") or crs or TODO
@@ -341,7 +348,7 @@ def build_metadata(folder: str | Path, spec: Spec, config: Optional[dict] = None
                     continue
                 fl[k] = v
         # fields
-        cols = (gis or e).get("fields") or []
+        cols = layer.get("fields") or []
         if e.get("gtfs"):
             cols = []
             fl["File comments"] = (fl.get("File comments", "") + "; " if fl.get("File comments") else "") + "פורמט GTFS סטנדרטי – אין צורך בתיעוד השדות"
@@ -361,6 +368,10 @@ def build_metadata(folder: str | Path, spec: Spec, config: Optional[dict] = None
                 todo.append(f"{name}.{col['name']}: Description")
             if fe.pop("_auto_doc", None):
                 auto_docs.append(f"{name}.{col['name']}: Description ← {field_hints[col['name']]['auto']['doc']}")
+            if fe.pop("_from_alias", None):
+                auto_docs.append(f"{name}.{col['name']}: Description ← הכינוי (alias) של השדה ב-GDB")
+            if fe.pop("_from_domain", None):
+                auto_docs.append(f"{name}.{col['name']}: Values ← הדומיין '{col['domain']}' ב-GDB ({len(fe['Values'])} ערכים)")
             fl["File fields"].append(fe)
         files_out.append(fl)
     meta["Files"] = files_out
@@ -392,6 +403,8 @@ def build_metadata(folder: str | Path, spec: Spec, config: Optional[dict] = None
             by_name: dict[str, list[tuple[str, dict]]] = {}
             for fl in files_out:
                 for fe in fl["File fields"]:
+                    if fe["Name"].lower() == "globalid":
+                        continue        # a geodatabase's own row identity: two layers never share it
                     if re.search(r"(^|_)(id|index|key|code)$|ID$|_id_", fe["Name"], re.I):
                         by_name.setdefault(fe["Name"].lower(), []).append((fl["File name"], fe))
             for fname, occ in by_name.items():

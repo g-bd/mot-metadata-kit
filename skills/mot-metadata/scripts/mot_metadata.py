@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 REQUIRED = {"openpyxl": "openpyxl>=3.1"}
 OPTIONAL = {"shapefile": "pyshp>=2.3", "pyproj": "pyproj>=3.4", "xlrd": "xlrd>=2.0", "pyarrow": "pyarrow>=14",
-            "pypdf": "pypdf>=4.0"}
+            "pypdf": "pypdf>=4.0", "pyogrio": "pyogrio>=0.7.2"}
 
 
 def ensure_deps(install_optional: bool = False, quiet: bool = True) -> list[str]:
@@ -61,7 +61,8 @@ if "--no-auto-install" not in sys.argv:
         print("installed missing packages: " + ", ".join(_inst))
 
 from motmeta.spec import Spec, BUILTIN_PROFILES, SKILL_DIR  # noqa: E402
-from motmeta.scan import scan_folder  # noqa: E402
+from motmeta.gdb import gdb_files, is_gdb_dir  # noqa: E402
+from motmeta.scan import scan_folder, sole_layer  # noqa: E402
 from motmeta.build import build_metadata, default_config, load_config, suggested_metadata_basename, config_from_metadata, CONFIG_NAME  # noqa: E402
 from motmeta.io import (read_metadata, write_json, write_xlsx, write_csv, metadata_html, html_to_pdf,
                         assert_hebrew_roundtrip, hebrew_sample_strings)  # noqa: E402
@@ -139,6 +140,9 @@ def cmd_scan(a) -> int:
         if e["role"] == "sidecar":
             continue
         _out(f"  [{e['role']:8}] {e['name']}  {e.get('format', e['ext'])}  {e['size_mb']} MB  rows={e.get('n_rows', '')}  fields={len(e.get('fields') or [])}" + (f"  ERROR {e['error']}" if e.get("error") else ""))
+        for m, ie in (e.get("inner") or {}).items():
+            if ie.get("format") == "GDB":
+                _out(f"             - {m}  {ie.get('geometry_type') or ie['kind']}  rows={ie.get('n_rows', '')}  fields={len(ie.get('fields') or [])}" + (f"  ERROR {ie['error']}" if ie.get("error") else ""))
     return 0
 
 
@@ -171,6 +175,14 @@ def cmd_init(a) -> int:
                 fe["_values_seen"] = c["candidate_values"]
             entry["fields"][c["name"]] = fe
         cfg["files"][e["name"]] = entry
+        for m, ie in (e.get("inner") or {}).items():       # a geodatabase: one entry per layer
+            if ie.get("format") == "GDB" and not sole_layer(e):
+                lf = {}
+                for c in ie.get("fields") or []:
+                    lf[c["name"]] = {"Description": ""}
+                    if c.get("candidate_values"):
+                        lf[c["name"]]["_values_seen"] = c["candidate_values"]
+                cfg["files"][f"{e['name']}/{m}"] = {"File description": "", "fields": lf}
     dhs = s.get("doc_harvest", {})
     cfg["_doc_harvest"] = dhs
     cfg["_questions"] = [
@@ -456,6 +468,11 @@ def cmd_package(a) -> int:
         n = inv(to_text(n))
         if "/" in n and (folder / n.split("/")[0]).suffix.lower() == ".zip":
             n = n.split("/")[0]          # member of an archive: pack the archive once
+        for i in range(1, n.count("/") + 1):
+            head = "/".join(n.split("/")[:i])
+            if is_gdb_dir(folder / head):
+                n = head                 # a layer of a geodatabase: pack the whole .gdb once
+                break
         if n not in wanted:
             wanted.append(n)
     docs = [inv(to_text(d)) for d in as_lines(meta.get("Related documents")) if not re.match(r"^https?://", to_text(d), re.I)]
@@ -467,6 +484,12 @@ def cmd_package(a) -> int:
             p = folder / rel
             if not p.exists():
                 problems.append(f"missing: {rel}")
+                return
+            if is_gdb_dir(p):
+                for f in gdb_files(p):
+                    arcname = f.relative_to(folder).as_posix()
+                    zf.write(f, arcname)
+                    members.append(arcname)
                 return
             zf.write(p, arc or rel)
             members.append(arc or rel)
@@ -487,7 +510,7 @@ def cmd_package(a) -> int:
     # checklist
     listed = {inv(to_text(x)).lower() for x in as_lines(meta.get("Files list"))}
     inzip = {m.lower() for m in members}
-    extra_in_folder = [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file() and p.resolve() != out.resolve()
+    extra_in_folder = [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file() and p.suffix.lower() != ".lock" and p.resolve() != out.resolve()
                        and str(p.relative_to(folder)).replace("\\", "/").lower() not in inzip
                        and p.suffix.lower() not in SHP_SIDECARS and not p.name.startswith(("metadata-report", "findings", "scan.json", "metadata-config", "fix-", "_mot_backup"))
                        and not any(part.startswith(("_mot_backup", ".")) for part in p.relative_to(folder).parts)]

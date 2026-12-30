@@ -3,6 +3,17 @@
 All notable changes to mot-metadata-kit. Dates are DD/MM/YYYY. The Hebrew guide (`GUIDE-he.html`, section "מה חדש")
 carries the same list.
 
+## 0.7.7 — 30/12/2026
+- **File Geodatabase (`.gdb`)** is read directly, on disk or zipped (`x.gdb.zip`, also inside a nested zip) — no
+  export to GeoPackage / Shapefile first. The `.gdb` folder is one dataset; every layer and table in it is documented
+  as `x.gdb/LayerName` with its fields, types, row count, geometry type, coordinate system and extent. A geodatabase
+  with a single layer is documented as that layer. Needs `pyogrio` (installed by `setup`).
+- Field aliases and coded-value domains stored in the geodatabase fill `Description` and `Values`. Each is reported as
+  taken automatically: confirm it, and check that a domain list may be published (`"Values": []` in
+  `metadata-config.json` leaves a list out).
+- `--deep` checks (values, temporal, joins) work on geodatabase layers; `package` packs the whole `.gdb`; `mot-fix`
+  never touches the files inside one.
+
 ## 0.7.6 — 21/10/2026
 - Changelog: this file, and a "מה חדש" section in the Hebrew guide.
 - The guide's header shows the full version and the release date; `site/release.py` stamps both.
